@@ -3,16 +3,42 @@
 #                 [--net-allow pypi,github,HOST...] [--shell]
 set -euo pipefail
 AB=${AB:-/data/dust/user/$USER/agentbox}
-command -v apptainer >/dev/null || { echo "run: module load maxwell apptainer" >&2; exit 1; }
-WS=$(realpath "${1:?usage: agentbox <workspace> [options]}"); shift
+# On Maxwell apptainer is a module. A script only has the module command if the site
+# exports it, so fall back to the modules init file. Neither is written for set -eu.
+if ! command -v apptainer >/dev/null; then
+  set +eu
+  if ! type module &>/dev/null; then
+    for f in "${MODULESHOME:-/usr/share/Modules}/init/bash" /etc/profile.d/modules.sh; do
+      # shellcheck source=/dev/null  # the site's file
+      if [[ -r $f ]]; then . "$f"; break; fi
+    done
+  fi
+  type module &>/dev/null && module load maxwell apptainer &>/dev/null
+  set -eu
+  command -v apptainer >/dev/null || { echo "agentbox: no apptainer, and \`module load maxwell apptainer\` didn't provide one" >&2; exit 1; }
+fi
+
+# Never mount your home, the key store or this setup ($AB, and wherever this script
+# lives: they hold the scripts that handle your keys outside the box), nor a folder above them
+KEEP=("$HOME" "${SECRET_DIR:-$HOME/.secrets}" "$AB" "$(dirname -- "$(realpath -- "$0")")")
+mountable() {   # mountable DIR: sets d to DIR's real path, refusing anything in KEEP
+  local k
+  d=$(realpath -- "$1")
+  [[ -e $d ]] || { echo "agentbox: no such file or folder: $1" >&2; exit 2; }
+  for k in "${KEEP[@]}"; do
+    k=$(realpath -m -- "$k")
+    [[ $k/ != "${d%/}"/* ]] || { echo "agentbox: won't mount $d: it is or holds $k" >&2; exit 2; }
+  done
+}
+mountable "${1:?usage: agentbox <workspace> [options]}"; WS=$d; shift
 
 API=blablador; MODEL=; NET=; OPT=()
 while (($#)); do
   case $1 in
     --api)       API=$2; shift 2 ;;
     --model)     MODEL=$2; shift 2 ;;
-    --ro)        d=$(realpath "$2"); OPT+=(--bind "$d:$d:ro"); shift 2 ;;
-    --rw)        d=$(realpath "$2"); OPT+=(--bind "$d:$d"); shift 2 ;;
+    --ro)        mountable "$2"; OPT+=(--bind "$d:$d:ro"); shift 2 ;;
+    --rw)        mountable "$2"; OPT+=(--bind "$d:$d"); shift 2 ;;
     --net-allow) NET=$2; shift 2 ;;
     --shell)     OPT+=(--env AGENTBOX_SHELL=1); shift ;;
     *) echo "unknown option: $1" >&2; exit 2 ;;
@@ -28,21 +54,37 @@ OPT+=(--env "GOOSE_MODEL=$MODEL")
 
 if [[ -d /cvmfs ]]; then OPT+=(--bind /cvmfs:/cvmfs:ro); fi
 
-# Key proxy: only the keys this session needs are decrypted, into Caddy's environment only
+# Goose can read the workspace's .git but not change it: hooks and config there run as
+# you whenever you use git on the host. A symlinked .git would take the mount anywhere.
+GIT_RO=(); WARN=
+if [[ -L $WS/.git ]]; then
+  echo "agentbox: $WS/.git is a symlink (a box may have planted it); check it, and put the real .git there" >&2; exit 2
+elif [[ -e $WS/.git ]]; then
+  GIT_RO=(--bind "$WS/.git:/work/.git:ro")
+else
+  WARN="no .git in $WS, so none is mounted read-only; Goose can create one whose config runs commands, so git commands there may not be safe after the session"
+  echo "agentbox: warning: $WARN" >&2
+fi
+
+# Key proxy: only the keys this session needs are decrypted, into Caddy's environment only.
+# No tracing meanwhile, even under `bash -x agentbox`: the trace would show the keys.
+TRACED=${-//[!x]/}; { set +x; } 2>/dev/null
 DESY=; BLAB=
 if [[ $API != blablador ]]; then DESY=$("$AB/secret.sh" get desy); fi
 if [[ $API != desy ]]; then BLAB=$("$AB/secret.sh" get blablador); fi
-RUN=$(mktemp -d /tmp/agentbox.XXXXXX)             # private (0700); short paths for the sockets
+RUN=$(mktemp -d /tmp/agentbox.XXXXXX)             # private (0700); short paths for the sockets; read-only in the box
 AGENTBOX_RUN=$RUN DESY_API_KEY=$DESY BLABLADOR_API_KEY=$BLAB \
   "$AB/bin/caddy" run --config "$AB/Caddyfile" >"$AB/proxy.log" 2>&1 &
 PROXY=$!
 unset DESY BLAB
+if [[ -n $TRACED ]]; then set -x; fi
 NETPROXY=
 if [[ -n $NET ]]; then                            # optional internet access, section 5
   /usr/bin/python3 -I "$AB/netproxy.py" "$RUN/net.sock" "$NET" >>"$AB/net.log" 2>&1 &
   NETPROXY=$!
 fi
-trap 'rm -rf "$RUN"; kill $PROXY $NETPROXY 2>/dev/null || true' EXIT
+trap 'rm -rf "$RUN"; kill $PROXY $NETPROXY 2>/dev/null || true
+      [[ -z $WARN ]] || echo "agentbox: warning: $WARN" >&2' EXIT   # again, after Goose's output
 for _ in $(seq 50); do [[ -S $RUN/api.sock && ( -z $NET || -S $RUN/net.sock ) ]] && break; sleep 0.1; done
 if [[ ! -S $RUN/api.sock ]]; then
   echo "agentbox: key proxy did not start. End of $AB/proxy.log:" >&2; tail -n 5 "$AB/proxy.log" >&2; exit 1
@@ -57,7 +99,8 @@ KEYRING=(); if command -v keyctl >/dev/null; then KEYRING=(keyctl session -); fi
   --containall --no-mount hostfs,cwd,bind-paths --net --network none \
   --home "$AB/home:/home/agent" \
   --bind "$WS:/work" \
-  --bind "$RUN:/run/agentbox" \
+  "${GIT_RO[@]}" \
+  --bind "$RUN:/run/agentbox:ro" \
   --bind "$AB/start:/opt/agentbox/start:ro" \
   "${OPT[@]}" \
   "$AB/agentbox.sif" /opt/agentbox/start
