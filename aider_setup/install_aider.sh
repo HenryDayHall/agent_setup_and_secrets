@@ -105,6 +105,21 @@ if (( link_confs )); then
     done
 fi
 
+# ---------------------------------------------------------------------------
+# 4. Check the pre-fetched model lists are there. They are not copied into
+#    the cache: the aider function reads them directly until its first
+#    refresh, and a fresh copy in the cache would delay that refresh by a day.
+# ---------------------------------------------------------------------------
+for service in desy blablador; do
+    lists=("$repo_root/service_descriptions/${service}"_*.json)
+    if [[ -e "${lists[-1]}" ]]; then
+        echo "Model list for $service until the first refresh: ${lists[-1]#"$repo_root/"}"
+    else
+        echo "Note: no pre-fetched $service model list in $repo_root/service_descriptions;" \
+             "model names for $service will be known after the first refresh (run: refresh_models)."
+    fi
+done
+
 if ! "$repo_root/secret.sh" list 2>/dev/null | grep -qx desy; then
     echo "Note: no DESY key is stored yet. Store one with: $repo_root/secret.sh set desy"
 fi

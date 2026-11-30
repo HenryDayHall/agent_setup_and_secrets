@@ -39,7 +39,7 @@
 
 _da_repo_root="$(git -C "$(dirname "${BASH_SOURCE[0]}")" rev-parse --show-toplevel)"
 _da_script_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-_da_seed_dir="$_da_script_dir/service_descriptions"
+_da_seed_dir="$_da_repo_root/service_descriptions"
 _da_cache_dir="${DESY_AIDER_CACHE:-${XDG_CACHE_HOME:-$HOME/.cache}/desy_aider}"
 _da_services=(desy blablador claude)
 
