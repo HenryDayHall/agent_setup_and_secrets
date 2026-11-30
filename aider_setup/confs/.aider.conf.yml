@@ -398,13 +398,13 @@ watch-files: true
 ## specify a read-only file (can be used multiple times)
 #read: xxx
 ## Specify multiple values like this:
-read:
-  - CONVENTIONS.md
+#read:
+#  - xxx
 #  - yyy
 #  - zzz
 
 ## Use VI editing mode in the terminal (default: False)
-vim: true
+# vim: true
 
 ## Specify the language to use in the chat (default: None, uses system settings)
 #chat-language: xxx
@@ -452,7 +452,7 @@ vim: true
 #detect-urls: true
 
 ## Specify which editor to use for the /editor command
-editor: vim
+# editor: vim
 
 ## Print shell completion script for the specified SHELL and exit. Supported shells: bash, tcsh, zsh. Example: aider --shell-completions bash
 # shell-completions: bash
