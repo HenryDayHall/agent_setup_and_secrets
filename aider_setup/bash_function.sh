@@ -15,16 +15,22 @@
 #     (override them with aider's normal --map-tokens etc.);
 #   * refreshes the list of available models at most once a day.
 #
+# It runs the aider in $AIDER_INSTALL_DIR (default ~/.local/bin), not
+# whichever aider is on your PATH. If there is none there yet, it installs one
+# first with install_aider.sh.
+#
 # Tab completion covers every aider flag, plus model names after --model,
 # --editor-model and --weak-model.
 #
-# `command aider ...` bypasses all of this and runs plain aider.
+# To bypass all of this, run that aider directly: ~/.local/bin/aider ...
 #
 # Other commands:
 #   list_models [service...]     list the models each service offers
 #   refresh_models [service...]  fetch the model lists now
 #
 # Optional environment variables:
+#   AIDER_INSTALL_DIR  directory holding the aider command
+#                      (default: ~/.local/bin)
 #   DESY_AIDER_CACHE   where refreshed model lists live
 #                      (default: ~/.cache/desy_aider)
 #   AIDER_DEV_REPO     run aider from this source checkout instead of the
@@ -36,6 +42,29 @@ _da_script_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 _da_seed_dir="$_da_script_dir/service_descriptions"
 _da_cache_dir="${DESY_AIDER_CACHE:-${XDG_CACHE_HOME:-$HOME/.cache}/desy_aider}"
 _da_services=(desy blablador claude)
+
+# ---------------------------------------------------------------------------
+# The aider executable
+# ---------------------------------------------------------------------------
+
+# Where install_aider.sh puts aider. Worked out on every call, so a change to
+# AIDER_INSTALL_DIR takes effect straight away.
+_da_aider_bin() {
+    echo "${AIDER_INSTALL_DIR:-$HOME/.local/bin}/aider"
+}
+
+# Prints the path of the installed aider, installing it first if it isn't
+# there. The installer's own output goes to stderr, so you still see it.
+_da_ensure_aider() {
+    local bin
+    bin=$(_da_aider_bin)
+    if [[ ! -x "$bin" ]]; then
+        echo "No aider at $bin yet; installing it with $_da_script_dir/install_aider.sh" >&2
+        "$_da_script_dir/install_aider.sh" >&2 || return 1
+        [[ -x "$bin" ]] || { echo "Error: still no aider at $bin." >&2; return 1; }
+    fi
+    echo "$bin"
+}
 
 # ---------------------------------------------------------------------------
 # Per-service facts. To add a service, extend each of these.
@@ -359,12 +388,15 @@ _da_default_weak="openai/desy-assistant"
 # `set -x`, because the trace would show them.
 aider() (
     { set +x; } 2>/dev/null
+    local aider_bin
+    aider_bin=$(_da_ensure_aider) || exit 1
+
     # Things that don't talk to a model go straight through.
     local arg
     for arg in "$@"; do
         case "$arg" in
             -h|--help|--version|--shell-completions|--shell-completions=*|--list-models|--list-models=*|--models|--models=*)
-                exec aider "$@" ;;
+                exec "$aider_bin" "$@" ;;
         esac
     done
 
@@ -466,11 +498,11 @@ aider() (
         # Run the source checkout with the installed aider's interpreter,
         # which has all of aider's dependencies.
         local python
-        python=$(head -n1 "$(type -P aider)" 2>/dev/null | sed -n 's/^#!//p')
+        python=$(head -n1 "$aider_bin" 2>/dev/null | sed -n 's/^#!//p')
         export PYTHONPATH="$AIDER_DEV_REPO${PYTHONPATH:+:$PYTHONPATH}"
         exec "${python:-python3}" -m aider "${pre[@]}" "$@"
     fi
-    exec aider "${pre[@]}" "$@"
+    exec "$aider_bin" "${pre[@]}" "$@"
 )
 
 # ---------------------------------------------------------------------------
@@ -480,9 +512,11 @@ aider() (
 _da_load_aider_completion() {
     declare -F _shtab_aider >/dev/null && return 0
     local file="$_da_cache_dir/aider-completion.bash" bin
-    bin=$(type -P aider) || return 1
+    # Never install from here: tab completion should not start a download.
+    bin=$(_da_aider_bin)
+    [[ -x "$bin" ]] || return 1
     if [[ ! -s "$file" || "$bin" -nt "$file" ]]; then
-        mkdir -p "$_da_cache_dir" && command aider --shell-completions bash > "$file" 2>/dev/null || return 1
+        mkdir -p "$_da_cache_dir" && "$bin" --shell-completions bash > "$file" 2>/dev/null || return 1
     fi
     # shellcheck source=/dev/null
     source "$file"

@@ -7,89 +7,18 @@ Two points the user still needs to consider;
 1. The agent can still write malicious code and tell you to execute it. Check code before you run it.
 2. If you accidentally put something secret in the repository that the agent it in, it could leak.
 
-## Install aider
+## Setup
 
-First you need aider itself. 
-Generic download instructions are on the website [aider.chat](https://aider.chat).
-The simplest route is `aider-install`;
+With your DESY key stored (`./secret.sh set desy`, see the [README](./README.md)), source `aider_setup/bash_function.sh`;
 
 ```bash
-python -m pip install --user aider-install
-aider-install
+source aider_setup/bash_function.sh
+aider
 ```
 
-`aider-install` puts aider in its own isolated environment (it uses `uv` for this), and puts the `aider` command in `~/.local/bin`,
-so there is no need to create or activate a conda environment for it.
-If `aider --version` doesn't work afterwards, make sure `~/.local/bin` is on your `PATH`.
-
-I also recommend you adopt the conf files given in this repository.
-To allow aider to find them automatically go to your home directory and link them from there;
-
-```bash
-PATH_TO_REPO=`pwd`
-cd ~
-ln -s ${PATH_TO_REPO}/aider/confs/.aider.conf.yml
-ln -s ${PATH_TO_REPO}/aider/confs/.aider.model.metadata.json
-ln -s ${PATH_TO_REPO}/aider/confs/.aider.model.settings.yml
-cd -
-```
-
-This will set some sane defaults (including DESY's `reasoning`, `coding` and `desy-assistant` as the default models),
-and give aider a bit of information about desy (and blablador) models.
-Additionally, it tells aider not to auto-commit, as I don't like lots of micro commits, although it does remove the automatic roll back options.
-`.aider.conf.yml` lists every option aider has, most of them commented out, so it's also a handy reference.
-Some of this information I have estimated, because it's not all published.
-Note that the costs of desy models are not "real", they are my estimate of what that service might be costing desy to provide, you aren't actually going to get a bill.
-
-Now that all this is done, you could give aider a quick try with the desy service;
-
-```bash
-OPENAI_API_KEY=$(./secret.sh get desy) \
-OPENAI_API_BASE=https://assistant.desy.de/api/ \
-aider --model openai/reasoning
-```
-
-Note the key is handed over as an environment variable rather than with aider's `--openai-api-key` flag.
-Anything on a program's command line can be read by every other user on the machine (try `ps -ef`), which matters on a shared login node like maxwell's.
-Environment variables can only be read by your own processes.
-
-It that worked you should see something like;
-```
-─────────────────────────────────────────────────────────────────────────────────────────────────────────
-exist. Skipping.
-Aider v0.86.3.dev+import
-Model: openai/reasoning with whole edit format
-Git repo: .git with 16 files
-Repo-map: using 4096 tokens, auto refresh
-─────────────────────────────────────────────────────────────────────────────────────────────────────────
->
-```
-
-Press control-c twice to exit.
-
-### Add the `aider` function to `.bashrc`
-
-In this repository is a script called `bash_function.sh`. Sourcing it gives you a shell function called `aider`,
-which takes exactly the same flags as aider itself, so aider's own documentation applies as-is. Behind the scenes it;
-
-- unlocks the api keys for whichever services your models come from, and passes them to aider as environment variables;
-- points each service at its own api endpoint, so DESY, blablador and claude models can be mixed in one session;
-- lets you use short model names (`reasoning`, `huge`, `claude-opus-4-8`...), on the command line and with `/model` inside aider;
-- picks repo map and chat history sizes suited to the main model's service;
-- checks, at most once a day, whether the services have added or removed models;
-- adds tab completion for all of aider's flags, including model names after `--model`, `--editor-model` and `--weak-model`.
-
-You can give it a try now;
-
-```bash
-source aider/bash_function.sh
-aider  # asks for your secret's password, then starts aider with the DESY models
-```
-
-Hopefully that just started? If so, your setup is working; press control-c twice to exit.
-You can keep doing `source bash_function.sh`, or you can add that line to your `~/.bashrc` so that it happens automatically in every shell you start.
-
-If you ever want plain aider, without any of this, use `command aider`.
+This gives you an `aider` command. The first time you run it, it installs aider itself, then asks for your secret's password and starts aider with the DESY models (press control-c twice to exit).
+To have the command in every shell, add that `source` line, with the full path, to your `~/.bashrc`.
+What all of this does is described in [Under the hood](#under-the-hood).
 
 ## Basic usage
 
@@ -239,6 +168,95 @@ Applied edit to dataloader.py
 Now reload your file in the editor (if you editor doesn't automatically reload on changes).
 You can see that aider has directly written the changes into the file.
 
+
+## Under the hood
+
+### Installing aider
+
+The `aider` function runs the aider in `$AIDER_INSTALL_DIR` (default `~/.local/bin`), not whichever aider is on your `PATH`.
+If there isn't one there yet, it first runs `aider_setup/install_aider.sh`, which puts it there.
+You can also run that script yourself, to update aider, or to install it somewhere else
+(e.g. `AIDER_INSTALL_DIR=~/tools/bin ./aider_setup/install_aider.sh`; then also `export AIDER_INSTALL_DIR=~/tools/bin` in your `~/.bashrc`, before the `source` line).
+
+Generic download instructions for aider are on the website [aider.chat](https://aider.chat).
+Their simplest route is `aider-install`, which puts aider in its own isolated environment (it uses `uv` for this),
+so there is no need to create or activate a conda environment for it.
+`install_aider.sh` does exactly what `aider-install` does, except that it chooses where the `aider` command goes,
+and it doesn't edit your `~/.bashrc` to put that on your `PATH` (the function calls aider by its full path, so it doesn't need to be on your `PATH`).
+It gets `uv` with your default python (`pip install --user uv`); if that python won't allow it (a system python marked "externally managed", say),
+`uv` goes into a throwaway virtual environment in a temporary directory instead, which is deleted again afterwards.
+Aider's own environment lives in `uv`'s tool directory, `~/.local/share/uv/tools`.
+By hand, the install is;
+
+```bash
+python -m pip install --user uv
+UV_TOOL_BIN_DIR=~/.local/bin python -m uv tool install --force --python python3.12 --with pip aider-chat@latest
+```
+
+### Config files
+
+`install_aider.sh` also links the conf files given in this repository into your home directory, where aider finds them automatically.
+It leaves alone any you already have (and `install_aider.sh --no-confs` skips this step).
+By hand that is;
+
+```bash
+PATH_TO_REPO=`pwd`
+cd ~
+ln -s ${PATH_TO_REPO}/aider_setup/confs/.aider.conf.yml
+ln -s ${PATH_TO_REPO}/aider_setup/confs/.aider.model.metadata.json
+ln -s ${PATH_TO_REPO}/aider_setup/confs/.aider.model.settings.yml
+cd -
+```
+
+This will set some sane defaults (including DESY's `reasoning`, `coding` and `desy-assistant` as the default models),
+and give aider a bit of information about desy (and blablador) models.
+Additionally, it tells aider not to auto-commit, as I don't like lots of micro commits, although it does remove the automatic roll back options.
+`.aider.conf.yml` lists every option aider has, most of them commented out, so it's also a handy reference.
+Some of this information I have estimated, because it's not all published.
+Note that the costs of desy models are not "real", they are my estimate of what that service might be costing desy to provide, you aren't actually going to get a bill.
+
+### Running plain aider
+
+If you want to try aider without the function, with the desy service;
+
+```bash
+OPENAI_API_KEY=$(./secret.sh get desy) \
+OPENAI_API_BASE=https://assistant.desy.de/api/ \
+~/.local/bin/aider --model openai/reasoning
+```
+
+Note the key is handed over as an environment variable rather than with aider's `--openai-api-key` flag.
+Anything on a program's command line can be read by every other user on the machine (try `ps -ef`), which matters on a shared login node like maxwell's.
+Environment variables can only be read by your own processes.
+
+It that worked you should see something like;
+```
+─────────────────────────────────────────────────────────────────────────────────────────────────────────
+exist. Skipping.
+Aider v0.86.3.dev+import
+Model: openai/reasoning with whole edit format
+Git repo: .git with 16 files
+Repo-map: using 4096 tokens, auto refresh
+─────────────────────────────────────────────────────────────────────────────────────────────────────────
+>
+```
+
+Press control-c twice to exit.
+
+### The `aider` function
+
+Sourcing `bash_function.sh` gives you a shell function called `aider`,
+which takes exactly the same flags as aider itself, so aider's own documentation applies as-is. Behind the scenes it;
+
+- installs aider, if it isn't installed yet (see above);
+- unlocks the api keys for whichever services your models come from, and passes them to aider as environment variables;
+- points each service at its own api endpoint, so DESY, blablador and claude models can be mixed in one session;
+- lets you use short model names (`reasoning`, `huge`, `claude-opus-4-8`...), on the command line and with `/model` inside aider;
+- picks repo map and chat history sizes suited to the main model's service;
+- checks, at most once a day, whether the services have added or removed models;
+- adds tab completion for all of aider's flags, including model names after `--model`, `--editor-model` and `--weak-model`.
+
+If you ever want plain aider, without any of this, call it by its full path, `~/.local/bin/aider` (or `$AIDER_INSTALL_DIR/aider`).
 
 ## Adding more model apis
 
